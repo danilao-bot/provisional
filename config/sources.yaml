@@ -23,8 +23,31 @@ rss:
     pages: 1
 
 devpost:
-  enabled: true
+  enabled: false     # web search below covers hackathons; set true to also read Devpost's list
   pages: 2
+
+# Live web search: each theme is one Claude search session every day, searching the open web
+# (official sites, government pages, universities, companies, aggregators) like a person would.
+# Cost: about $0.01 per search ($10 per 1,000) plus model tokens.
+# You can also search on demand from Telegram:  /search fully funded MSc AI Germany
+search:
+  enabled: true
+  max_searches_per_theme: 5
+  themes:
+    - Startup grants, funding, pitch competitions and accelerators open to Nigerian student founders
+      or young African tech entrepreneurs, including Nigerian federal and state government schemes
+      such as the Student Venture Capital Grant (S-VCG), and edtech/AI startup programmes.
+    - Paid AI/ML, research engineering or software engineering internships open to international
+      undergraduates or remote from Nigeria, for 2027.
+    - Fully funded MSc scholarships in AI, computer science or data science for African/Nigerian
+      students (Erasmus Mundus, DAAD, Commonwealth, Chevening, MEXT, university-funded) with
+      upcoming deadlines.
+    - Undergraduate research programmes, AI/ML summer schools, research fellowships and remote
+      sensing / earth observation / geospatial AI opportunities open to African students.
+    - AI/ML hackathons, competitions and data science challenges with cash prizes open to
+      participants from Nigeria, plus conference travel grants and student volunteer programmes.
+    - Free cloud, GPU and AI API credits, developer programmes, student ambassador programmes and
+      open-source mentorships (GSoC, Outreachy, MLH Fellowship, LFX) currently accepting applications.
 
 # Pages added to the watchlist on first run (you can add more with /watch).
 seed_watches:

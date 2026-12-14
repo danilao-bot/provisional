@@ -42,6 +42,25 @@ def collect(conn) -> int:
     return added
 
 
+def search_web(conn) -> int:
+    """Live web search, one Claude search session per theme in sources.yaml."""
+    cfg = load_sources().get("search") or {}
+    if not cfg.get("enabled"):
+        return 0
+    added = 0
+    for theme in cfg.get("themes", []):
+        try:
+            found = llm.web_search(theme, cfg.get("max_searches_per_theme", 5))
+        except Exception as e:
+            log.error("web search failed for theme '%s': %s", theme[:50], e)
+            continue
+        for f in found:
+            if add_candidate(conn, f["url"], f["title"], "Web search", None, f.get("summary", "")):
+                added += 1
+    log.info("web search added %d new candidates", added)
+    return added
+
+
 def seed_watches(conn):
     for w in load_sources().get("seed_watches", []) or []:
         conn.execute("INSERT OR IGNORE INTO watches(url,name) VALUES(?,?)", (w["url"], w["name"]))
@@ -71,9 +90,13 @@ def triage_new(conn) -> int:
     return kept
 
 
-def evaluate_triaged(conn) -> int:
-    rows = conn.execute("SELECT * FROM opportunities WHERE status='triaged' ORDER BY id LIMIT ?",
-                        (MAX_EVALS,)).fetchall()
+def evaluate_triaged(conn, ids: list[int] | None = None) -> int:
+    if ids:
+        rows = conn.execute(f"SELECT * FROM opportunities WHERE status='triaged' AND id IN "
+                            f"({','.join('?' * len(ids))})", ids).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM opportunities WHERE status='triaged' ORDER BY id LIMIT ?",
+                            (MAX_EVALS,)).fetchall()
     feedback = [dict(r) for r in conn.execute(
         "SELECT title, category, feedback FROM opportunities WHERE feedback IS NOT NULL "
         "ORDER BY status_changed_at DESC LIMIT 15").fetchall()]
@@ -280,7 +303,7 @@ def daily():
     conn = connect()
     seed_watches(conn)
     expire_past_deadlines(conn)
-    scanned = collect(conn)
+    scanned = collect(conn) + search_web(conn)
     triage_new(conn)
     evaluate_triaged(conn)
     send_alerts(conn)

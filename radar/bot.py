@@ -2,14 +2,15 @@
 import logging
 from datetime import datetime, timedelta, timezone
 
-from . import telegram
-from .db import ACTIVE, connect, get, kv_get, kv_set, now, set_status
-from .pipeline import card, deadline_label, pick_top, upcoming
+from . import llm, telegram
+from .db import ACTIVE, add_candidate, connect, get, kv_get, kv_set, now, normalize_url, set_status
+from .pipeline import card, deadline_label, evaluate_triaged, pick_top, upcoming
 from .telegram import esc
 
 log = logging.getLogger("radar")
 
 HELP = """<b>Opportunity radar commands</b>
+/search AI research internships Europe: live web search, evaluated for you
 /top: best 3 open recommendations
 /list: all open recommendations
 /info 12: full card for #12
@@ -41,6 +42,8 @@ def handle(conn, text: str) -> str:
 
     if cmd in ("/start", "/help"):
         return HELP
+    if cmd == "/search":
+        return search(conn, arg.strip())
     if cmd == "/top":
         rows = conn.execute("SELECT * FROM opportunities WHERE status='evaluated' AND tier IN ('high','medium')"
                             ).fetchall()
@@ -120,6 +123,31 @@ def handle(conn, text: str) -> str:
     conn.execute("INSERT INTO journal(created_at,kind,text) VALUES(?,?,?)", (now(), kind, text.strip()))
     conn.commit()
     return "Check-in saved. Have a strong week 💪" if kind == "checkin" else "Saved to your journal ✅"
+
+
+def search(conn, query: str) -> str:
+    if len(query) < 4:
+        return "Usage: /search what you're looking for, e.g. /search fully funded MSc AI Germany 2027"
+    found = llm.web_search(query, 6)
+    ids, known = [], []
+    for f in found:
+        oid = add_candidate(conn, f["url"], f["title"], "Web search", None, f.get("summary", ""))
+        if oid:
+            ids.append(oid)
+        else:
+            row = conn.execute("SELECT * FROM opportunities WHERE url=?", (normalize_url(f["url"]),)).fetchone()
+            if row and row["score"] is not None:
+                known.append(row)
+    if ids:  # user asked explicitly, so skip triage and evaluate everything found
+        conn.execute(f"UPDATE opportunities SET status='triaged' WHERE id IN ({','.join('?' * len(ids))})", ids)
+        conn.commit()
+        evaluate_triaged(conn, ids)
+    rows = [get(conn, i) for i in ids] + known
+    good = sorted((r for r in rows if r["status"] in ("evaluated",) + ACTIVE), key=lambda r: -(r["score"] or 0))
+    if not good:
+        return f"🔎 Searched for <i>{esc(query)}</i>: found {len(found)} results, none that fit you and are still open."
+    head = f"🔎 <b>{esc(query)}</b>: {len(good)} worth a look (of {len(found)} found)"
+    return "\n\n".join([head] + [card(r) for r in good[:6]])
 
 
 def process():

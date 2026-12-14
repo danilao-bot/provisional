@@ -30,6 +30,13 @@ def profile_text() -> str:
     return (ROOT / "config" / "profile.yaml").read_text(encoding="utf-8")
 
 
+def _create(**kwargs):
+    if USE_FALLBACK:
+        return client().beta.messages.create(
+            betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
+    return client().messages.create(**kwargs)
+
+
 def _parse(system: str, user: str, schema: type[BaseModel], max_tokens: int = 16000):
     kwargs = dict(
         model=MODEL,
@@ -40,7 +47,7 @@ def _parse(system: str, user: str, schema: type[BaseModel], max_tokens: int = 16
         output_config={"effort": EFFORT},
     )
     if USE_FALLBACK:
-        resp = client().beta.messages.parse(
+        resp = client().beta.messages.parse(  # parse() validates against the schema
             betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
     else:
         resp = client().messages.parse(**kwargs)
@@ -156,6 +163,86 @@ def evaluate(title: str, url: str, source: str, text: str, feedback_examples: li
                                 feedback=_feedback_block(feedback_examples))
     user = f"Source: {source}\nURL: {url}\nListed title: {title}\n\nAnnouncement text:\n{text}"
     return _parse(system, user, Evaluation)
+
+
+# ---------------------------------------------------------------- live web search
+
+SEARCH_EFFORT = os.environ.get("RADAR_SEARCH_EFFORT") or "medium"  # finding things rewards more effort
+
+REPORT_TOOL = {
+    "name": "report_opportunities",
+    "description": "Report the opportunities you found. Call this exactly once, after you finish searching.",
+    "strict": True,
+    "input_schema": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["opportunities"],
+        "properties": {"opportunities": {"type": "array", "items": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["title", "url", "summary"],
+            "properties": {
+                "title": {"type": "string", "description": "Programme name"},
+                "url": {"type": "string", "description": "Official page or the announcement you read"},
+                "summary": {"type": "string", "description": "Who it's for, what you get, deadline if known"},
+            },
+        }}},
+    },
+}
+
+SEARCH_SYSTEM = """You are a scout who finds opportunities for one person on the open web. Their profile:
+
+{profile}
+
+Today is {today}.
+
+Search the web thoroughly, the way a well-connected friend would: official programme pages,
+government and ministry sites (including Nigerian federal and state bodies), university pages,
+company careers/developer pages, foundations, and opportunity aggregators. Use several different
+queries and phrasings. Focus on opportunities that are OPEN NOW or OPENING SOON (deadline after
+today), recently announced, and plausibly open to a Nigerian final-year CS undergraduate.
+
+Skip: expired programmes, paid courses, pay-to-apply schemes, things clearly closed to them.
+Prefer the official URL over an aggregator when you can find it.
+
+When finished, call report_opportunities once with everything worth a look (up to 15 items).
+If you find nothing suitable, call it with an empty list."""
+
+
+def web_search(brief: str, max_searches: int = 5) -> list[dict]:
+    """Have Claude search the live web for opportunities matching `brief`.
+    Returns [{title, url, summary}]."""
+    tools = [
+        {"type": "web_search_20260318", "name": "web_search", "max_uses": max_searches,
+         "response_inclusion": "excluded",
+         "user_location": {"type": "approximate", "country": "NG", "timezone": "Africa/Lagos"}},
+        REPORT_TOOL,
+    ]
+    system = SEARCH_SYSTEM.format(profile=profile_text(), today=today().isoformat())
+    messages = [{"role": "user", "content": f"Find opportunities for this search brief:\n{brief}"}]
+    container = None
+    for _ in range(6):  # resume server-side pauses, but never loop forever
+        kwargs = dict(model=MODEL, max_tokens=16000, system=system, messages=messages, tools=tools,
+                      output_config={"effort": SEARCH_EFFORT})
+        if container:
+            kwargs["container"] = container
+        resp = _create(**kwargs)
+        if getattr(resp, "container", None):
+            container = resp.container.id
+        if resp.stop_reason != "pause_turn":
+            break
+        messages.append({"role": "assistant", "content": resp.content})
+    usage = getattr(resp.usage, "server_tool_use", None)
+    log.info("web search '%s': %s searches, stop=%s", brief[:50],
+             getattr(usage, "web_search_requests", "?"), resp.stop_reason)
+    if resp.stop_reason == "refusal":
+        return []
+    for block in resp.content:
+        if block.type == "tool_use" and block.name == "report_opportunities":
+            items = block.input.get("opportunities", []) if isinstance(block.input, dict) else []
+            return [i for i in items if isinstance(i, dict) and str(i.get("url", "")).startswith("http")]
+    log.warning("web search ended without a report (stop=%s)", resp.stop_reason)
+    return []
 
 
 # ---------------------------------------------------------------- watched pages
