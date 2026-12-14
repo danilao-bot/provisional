@@ -1,0 +1,38 @@
+# Where the radar looks. Add a source by adding an entry - no code changes needed.
+#
+# type: rss      -> any RSS/Atom feed (most WordPress sites: https://site.com/feed/)
+# type: devpost  -> Devpost hackathons API
+# Watched pages (programmes that reopen every year) live in the database:
+#   add them from Telegram with  /watch <url> <name>
+
+rss:
+  - name: Opportunity Desk
+    url: https://opportunitydesk.org/feed/
+    pages: 3          # WordPress feeds show 10 posts per page; read a few pages
+  - name: Opportunities for Africans
+    url: https://www.opportunitiesforafricans.com/feed/
+    pages: 2
+  - name: Opportunities for Youth
+    url: https://www.opportunitiesforyouth.org/feed/
+    pages: 2
+  - name: Scholars4Dev
+    url: https://www.scholars4dev.com/feed/
+    pages: 1
+  - name: TechCabal
+    url: https://techcabal.com/feed/
+    pages: 1
+
+devpost:
+  enabled: true
+  pages: 2
+
+# Pages added to the watchlist on first run (you can add more with /watch).
+seed_watches:
+  - name: Google Summer of Code
+    url: https://summerofcode.withgoogle.com/
+  - name: Outreachy
+    url: https://www.outreachy.org/apply/project-selection/
+  - name: MLH Fellowship
+    url: https://fellowship.mlh.io/
+  - name: CERN Summer Student Programme (non-member states)
+    url: https://careers.cern/students
