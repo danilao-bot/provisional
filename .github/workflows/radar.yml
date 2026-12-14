@@ -1,22 +1,21 @@
-name: radar
+name: radar (backup runner)
 
+# The radar normally runs on the EC2 server (`python -m radar serve`, see deploy/).
+# This workflow is a manual backup for when the server is off. Don't run it while the server is
+# running: Telegram only allows one bot connection at a time.
 on:
-  schedule:
-    - cron: "0 5 * * *"     # daily discovery, 06:00 Lagos time
-    - cron: "0 17 * * 0"    # weekly report + check-in, Sunday 18:00 Lagos time
-    - cron: "17 * * * *"    # answer Telegram commands, hourly
-  workflow_dispatch:         # "Run discovery now" button in the Actions tab
+  workflow_dispatch:
     inputs:
       job:
         description: daily, bot or weekly
         default: daily
 
 concurrency:
-  group: radar              # one run at a time: they all write data/radar.db
+  group: radar
   cancel-in-progress: false
 
 permissions:
-  contents: write           # to commit the updated database back to the repo
+  contents: read
 
 jobs:
   run:
@@ -29,28 +28,10 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
-
-      - name: Pick job
-        id: pick
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then job="${{ inputs.job }}"
-          elif [ "${{ github.event.schedule }}" = "0 5 * * *" ]; then job=daily
-          elif [ "${{ github.event.schedule }}" = "0 17 * * 0" ]; then job=weekly
-          else job=bot; fi
-          echo "job=$job" >> "$GITHUB_OUTPUT"
-
       - name: Run
-        run: python -m radar ${{ steps.pick.outputs.job }}
+        run: python -m radar ${{ inputs.job }}
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           RADAR_MODEL: ${{ vars.RADAR_MODEL }}
-
-      - name: Save database
-        if: always()
-        run: |
-          git config user.name "radar-bot"
-          git config user.email "radar-bot@users.noreply.github.com"
-          git add data/radar.db
-          git diff --cached --quiet || (git commit -m "radar: ${{ steps.pick.outputs.job }} run" && git push)
