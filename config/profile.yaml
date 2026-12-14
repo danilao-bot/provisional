@@ -1,0 +1,38 @@
+# Your opportunity profile. The AI reads this to judge eligibility and fit.
+# Edit it whenever your goals change - plain English is fine.
+
+name: Daniel
+nationality: Nigerian
+country_of_residence: Nigeria
+academic_level: "Undergraduate, 400L (final year) BSc Computer Science"
+expected_graduation: "2027"
+age: null            # fill in if you want age limits checked (e.g. 22)
+
+technical_focus:
+  - AI / machine learning / deep learning
+  - Computer vision and multimodal learning (satellite imagery, cross-attention fusion)
+  - Full-stack and AI engineering (Next.js, React Native, Python/FastAPI, integrations)
+
+research:
+  - Multimodal satellite imagery for flood mapping (optical + SAR fusion, cross-attention)
+
+entrepreneurship:
+  - Alcademia - AI education technology startup (early stage)
+
+goals_2027:
+  - Paid AI/ML or research internships (remote or international)
+  - Fully funded international MSc (Europe, UK, North America, Asia), then PhD
+  - Research publications, conferences and travel grants
+  - Startup funding, grants and accelerators for Alcademia
+  - GPU / cloud / API credits
+  - Awards, fellowships, hackathons with real prizes
+
+geography: "Open to Nigeria, Africa, Europe, North America, Asia and global remote"
+
+# What matters most when ranking (in your own words)
+priorities: |
+  1. Things that build toward a fully funded MSc: research experience, publications, strong internships.
+  2. Money: grants, prizes, paid roles, fully funded programmes.
+  3. Prestige and international exposure.
+  Avoid: paid courses, "pay to apply" programmes, vague networking events, opportunities
+  only for postgraduates/professionals with years of experience, non-tech fields.
