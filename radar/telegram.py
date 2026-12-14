@@ -38,8 +38,9 @@ def esc(text) -> str:
     return html.escape(str(text or ""), quote=False)
 
 
-def send(text: str):
-    """Send HTML-formatted text, split on paragraph boundaries if too long."""
+def send(text: str, buttons: list[list[dict]] | None = None):
+    """Send HTML-formatted text, split on paragraph boundaries if too long.
+    buttons: rows of {"text", "callback_data"} or {"text", "url"}; attached to the last chunk."""
     chunks, cur = [], ""
     for para in text.split("\n\n"):
         if len(cur) + len(para) + 2 > LIMIT and cur:
@@ -48,9 +49,20 @@ def send(text: str):
         cur = f"{cur}\n\n{para}" if cur else para
     if cur:
         chunks.append(cur)
-    for chunk in chunks:
-        _call("sendMessage", {"chat_id": chat_id(), "text": chunk[:LIMIT], "parse_mode": "HTML",
-                              "disable_web_page_preview": "true"})
+    for i, chunk in enumerate(chunks):
+        params = {"chat_id": chat_id(), "text": chunk[:LIMIT], "parse_mode": "HTML",
+                  "disable_web_page_preview": "true"}
+        if buttons and i == len(chunks) - 1:
+            params["reply_markup"] = json.dumps({"inline_keyboard": buttons})
+        _call("sendMessage", params)
+
+
+def answer_callback(callback_id: str, text: str = ""):
+    """Stop the button's loading spinner. Fails harmlessly if the tap is too old to answer."""
+    try:
+        _call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text[:190]})
+    except Exception as e:
+        log.info("callback answer skipped: %s", e)
 
 
 def updates(offset: int) -> list[dict]:

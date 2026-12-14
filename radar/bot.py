@@ -3,9 +3,13 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from . import llm, telegram
-from .db import ACTIVE, add_candidate, connect, get, kv_get, kv_set, now, normalize_url, set_status
-from .pipeline import card, deadline_label, evaluate_triaged, pick_top, upcoming
+from .db import ACTIVE, add_candidate, connect, get, kv_get, kv_set, now, normalize_url, set_status, spend
+from .pipeline import evaluate_triaged, pick_top, upcoming
+from .present import card, card_buttons, deadline_label, doc_config, doc_ready, missing_docs, one_liner
 from .telegram import esc
+
+# A reply is either plain text or a list of (text, buttons) messages.
+Reply = str | list[tuple[str, list | None]]
 
 log = logging.getLogger("radar")
 
@@ -22,11 +26,14 @@ HELP = """<b>Opportunity radar commands</b>
 /good 12 · /bad 12: teach the ranking your taste
 /mine: everything you're pursuing
 /deadlines: your deadlines, next 30 days
+/docs: your application documents · /ready sop · /notready sop
+/cost: what the radar has spent
 /watch URL Name: watch a page for a new round
 /watches: list watched pages
 /log text: add to your growth ledger
 /win text: record an achievement
-Any other message is saved to your journal."""
+Any other message is saved to your journal.
+Buttons under each card do the same as these commands."""
 
 STATUS_CMDS = {"/short": "shortlisted", "/prep": "preparing", "/applied": "applied", "/skip": "skipped"}
 
@@ -36,7 +43,11 @@ def _id(arg: str) -> int | None:
     return int(arg) if arg.isdigit() else None
 
 
-def handle(conn, text: str) -> str:
+def cards(conn, rows) -> list[tuple[str, list]]:
+    return [(card(r, i, conn), card_buttons(r)) for i, r in enumerate(rows)]
+
+
+def handle(conn, text: str) -> Reply:
     cmd, _, arg = text.strip().partition(" ")
     cmd = cmd.split("@")[0].lower()
 
@@ -47,15 +58,16 @@ def handle(conn, text: str) -> str:
     if cmd == "/top":
         rows = conn.execute("SELECT * FROM opportunities WHERE status='evaluated' AND tier IN ('high','medium')"
                             ).fetchall()
-        return "\n\n".join(f"{i}. {card(r)}" for i, r in enumerate(pick_top(rows), 1)) or "Nothing open right now."
+        return cards(conn, pick_top(rows)) or "Nothing open right now."
     if cmd == "/list":
         rows = conn.execute("SELECT * FROM opportunities WHERE status='evaluated' AND tier IN ('high','medium') "
                             "ORDER BY score DESC LIMIT 40").fetchall()
-        return "\n".join(f"#{r['id']} {esc(r['title'])} · {r['score']} · {deadline_label(r)}" for r in rows) \
-            or "Nothing open right now."
+        return "\n".join(one_liner(r) for r in rows) or "Nothing open right now."
     if cmd == "/info":
         r = get(conn, _id(arg) or -1)
-        return card(r) + f"\nStatus: {r['status']}" if r and r["score"] is not None else "No evaluated item with that id."
+        if not r or r["score"] is None:
+            return "No evaluated item with that number."
+        return [(card(r, conn=conn), card_buttons(r))]
     if cmd in STATUS_CMDS or cmd == "/result":
         parts = arg.split()
         oid = _id(parts[0]) if parts else None
@@ -70,7 +82,10 @@ def handle(conn, text: str) -> str:
         set_status(conn, r["id"], status)
         extra = ""
         if status == "shortlisted":
-            extra = f"\n{deadline_label(r)}. I'll remind you at 30/14/7/3/1 days.\n➜ {esc(r['next_step'])}"
+            missing = missing_docs(r["category"], conn)
+            extra = (f"\n{deadline_label(r)}. I'll remind you at 30/14/7/3/1 days."
+                     + (f"\n📄 Still need: {esc(' · '.join(missing))}" if missing else "")
+                     + f"\n➜ {esc(r['next_step'])}")
         if status == "accepted":
             conn.execute("INSERT INTO journal(created_at,kind,text) VALUES(?,?,?)",
                          (now(), "win", f"Accepted: {r['title']}"))
@@ -105,6 +120,26 @@ def handle(conn, text: str) -> str:
         rows = conn.execute("SELECT * FROM watches ORDER BY name").fetchall()
         return "\n".join(f"• {esc(w['name'])} (last change: {(w['last_changed'] or 'none')[:10]})" for w in rows) \
             or "No watched pages."
+    if cmd == "/docs":
+        docs = doc_config()["documents"]
+        return "📄 <b>Your documents</b>\n" + "\n".join(
+            f"{'✅' if doc_ready(conn, k) else '❌'} {esc(label)}  <code>{k}</code>" for k, label in docs.items()) \
+            + "\n\nMark one: /ready sop · undo: /notready sop"
+    if cmd in ("/ready", "/notready"):
+        key = arg.strip().lower()
+        docs = doc_config()["documents"]
+        if key not in docs:
+            return f"Unknown document. Use one of: {', '.join(docs)}"
+        kv_set(conn, f"doc:{key}", "ready" if cmd == "/ready" else "")
+        left = sum(not doc_ready(conn, k) for k in docs)
+        return f"{'✅' if cmd == '/ready' else '❌'} {esc(docs[key])}. {left} documents still to prepare."
+    if cmd == "/cost":
+        rows = []
+        for label, since in (("Today", "date('now')"), ("Last 7 days", "date('now','-7 days')"),
+                             ("This month", "date('now','start of month')"), ("All time", "'0000'")):
+            usd, n = spend(conn, since)
+            rows.append(f"{label:<12} ${usd:>7.2f}  ({n} searches)")
+        return "💸 <b>API spending</b> (estimated)\n<code>" + "\n".join(rows) + "</code>"
     if cmd in ("/log", "/win"):
         if not arg.strip():
             return f"Usage: {cmd} what you did"
@@ -125,7 +160,7 @@ def handle(conn, text: str) -> str:
     return "Check-in saved. Have a strong week 💪" if kind == "checkin" else "Saved to your journal ✅"
 
 
-def search(conn, query: str) -> str:
+def search(conn, query: str) -> Reply:
     if len(query) < 4:
         return "Usage: /search what you're looking for, e.g. /search fully funded MSc AI Germany 2027"
     found = llm.web_search(query, 6)
@@ -147,7 +182,19 @@ def search(conn, query: str) -> str:
     if not good:
         return f"🔎 Searched for <i>{esc(query)}</i>: found {len(found)} results, none that fit you and are still open."
     head = f"🔎 <b>{esc(query)}</b>: {len(good)} worth a look (of {len(found)} found)"
-    return "\n\n".join([head] + [card(r) for r in good[:6]])
+    return [(head, None)] + cards(conn, good[:6])
+
+
+BUTTON_ACTIONS = {"short": "/short", "skip": "/skip", "prep": "/prep", "applied": "/applied",
+                  "good": "/good", "bad": "/bad"}
+
+
+def send_reply(reply: Reply):
+    if isinstance(reply, str):
+        telegram.send(reply)
+    else:
+        for text, buttons in reply:
+            telegram.send(text, buttons)
 
 
 def process():
@@ -157,12 +204,23 @@ def process():
     for upd in telegram.updates(offset):
         offset = upd["update_id"] + 1
         kv_set(conn, "tg_offset", offset)  # persist first so a crash never replays a command
-        msg = upd.get("message") or {}
-        if str(msg.get("chat", {}).get("id")) != me or not msg.get("text"):
-            continue  # only you can control your radar
         try:
-            reply = handle(conn, msg["text"])
+            if "callback_query" in upd:  # a button tap
+                cq = upd["callback_query"]
+                if str(cq.get("from", {}).get("id")) != me:
+                    continue  # only you can control your radar
+                action, _, oid = (cq.get("data") or "").partition(":")
+                if action not in BUTTON_ACTIONS or not oid.isdigit():
+                    telegram.answer_callback(cq["id"])
+                    continue
+                reply = handle(conn, f"{BUTTON_ACTIONS[action]} {oid}")
+                telegram.answer_callback(cq["id"], "Done")
+                send_reply(reply)
+                continue
+            msg = upd.get("message") or {}
+            if str(msg.get("chat", {}).get("id")) != me or not msg.get("text"):
+                continue  # only you can control your radar
+            send_reply(handle(conn, msg["text"]))
         except Exception as e:
-            log.exception("command failed")
-            reply = f"Something went wrong: {esc(e)}"
-        telegram.send(reply)
+            log.exception("update failed")
+            telegram.send(f"Something went wrong: {esc(e)}")

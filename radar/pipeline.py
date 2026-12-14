@@ -2,13 +2,15 @@
 import json
 import logging
 import os
-from datetime import date
+from datetime import date, timedelta
 
 import yaml
 
 from . import llm, sources, telegram
-from .db import (ACTIVE, ROOT, add_candidate, connect, days_left, expire_past_deadlines, kv_get, kv_set, now, reasons,
-                 set_status, today)
+from .db import (ACTIVE, ROOT, add_candidate, connect, days_left, expire_past_deadlines, kv_set, now, spend,
+                 today)
+from .present import (card, card_buttons, deadline_label, doc_config, doc_ready, missing_docs, one_liner,
+                      progress_bar)
 from .telegram import esc
 
 log = logging.getLogger("radar")
@@ -141,29 +143,7 @@ def evaluate_triaged(conn, ids: list[int] | None = None) -> int:
     return done
 
 
-# ------------------------------------------------------------------ formatting
-
-def deadline_label(row) -> str:
-    d = days_left(row)
-    if d is None:
-        return "no fixed deadline"
-    when = date.fromisoformat(row["deadline"]).strftime("%d %b %Y")
-    if d == 0:
-        return f"⏰ closes TODAY ({when})"
-    return f"⏰ {d} days left ({when})" if d <= 14 else f"closes {when} ({d} days)"
-
-
-def card(row, full: bool = True) -> str:
-    head = (f"<b>{esc(row['title'])}</b>\n{esc(row['organization'])} · {esc(row['category'])} · "
-            f"fit {row['score']}/100\n{deadline_label(row)}")
-    if not full:
-        return head
-    why = "\n".join(f"• {esc(w)}" for w in reasons(row))
-    elig = f"Eligibility: {esc(row['eligibility'])} - {esc(row['eligibility_note'])}"
-    return (f"{head}\n💰 {esc(row['value'])}\n{why}\n{elig}\n➜ {esc(row['next_step'])}\n"
-            f"<a href=\"{esc(row['url'])}\">Open</a> · /short {row['id']} · /skip {row['id']} · "
-            f"/good {row['id']} · /bad {row['id']}")
-
+# ------------------------------------------------------------------ outputs
 
 def pick_top(rows, n=3):
     """Best n, but spread across categories so the top 3 aren't three near-identical things."""
@@ -183,7 +163,16 @@ def pick_top(rows, n=3):
     return top
 
 
-# ------------------------------------------------------------------ outputs
+def send_card(conn, row, header: str = "", rank: int | None = None):
+    text = (header + "\n\n" if header else "") + card(row, rank, conn)
+    telegram.send(text, card_buttons(row))
+
+
+def upcoming(conn, days: int):
+    rows = conn.execute(f"SELECT * FROM opportunities WHERE status IN ({','.join('?' * len(ACTIVE))}) "
+                        "AND deadline IS NOT NULL ORDER BY deadline", ACTIVE).fetchall()
+    return [r for r in rows if r["status"] != "applied" and (days_left(r) or 0) <= days]
+
 
 def send_alerts(conn):
     rows = conn.execute("SELECT * FROM opportunities WHERE status='evaluated' AND tier='high' AND alerted=0"
@@ -191,41 +180,43 @@ def send_alerts(conn):
     for r in rows:
         d = days_left(r)
         if d is not None and d <= ALERT_DAYS:
-            telegram.send(f"🚨 <b>URGENT MATCH</b>, closes soon\n\n{card(r)}")
-            conn.execute("UPDATE opportunities SET alerted=1 WHERE id=?", (r["id"],))
+            send_card(conn, r, "🚨 <b>URGENT: strong match, closing soon</b>")
+            conn.execute("UPDATE opportunities SET alerted=1, digested=1 WHERE id=?", (r["id"],))
     conn.commit()
 
 
 def send_digest(conn, scanned: int):
     rows = conn.execute("SELECT * FROM opportunities WHERE status='evaluated' AND digested=0 "
                         "AND tier IN ('high','medium')").fetchall()
-    msg = [f"🎯 <b>Opportunity radar</b>, {today().strftime('%a %d %b')}"]
-    if rows:
-        top = pick_top(rows)
-        msg.append("<b>Top picks</b>")
-        msg += [f"{i}. {card(r)}" for i, r in enumerate(top, 1)]
-        top_ids = {t["id"] for t in top}
-        rest = sorted((r for r in rows if r["id"] not in top_ids), key=lambda r: -r["score"])
-        if rest:
-            msg.append("<b>Also worth a look</b>\n" + "\n".join(
-                f"#{r['id']} {esc(r['title'])} · {r['score']} · {deadline_label(r)}" for r in rest[:12])
-                + ("\n…more with /list" if len(rest) > 12 else "") + "\nDetails: /info &lt;id&gt;")
-    else:
-        msg.append("Nothing new worth your time today.")
-    due = upcoming(conn, 14)
-    if due:
-        msg.append("<b>Your deadlines (14 days)</b>\n" + "\n".join(
-            f"#{r['id']} {esc(r['title'])} [{r['status']}] · {deadline_label(r)}" for r in due))
-    msg.append(f"<i>{scanned} new items scanned · {len(rows)} recommended</i>")
-    telegram.send("\n\n".join(msg))
+    top = pick_top(rows) if rows else []
+    top_ids = {t["id"] for t in top}
+    rest = sorted((r for r in rows if r["id"] not in top_ids), key=lambda r: -r["score"])
+    due = upcoming(conn, 7)
+
+    # 1. Header: the whole day at a glance
+    head = [f"🎯 <b>Radar</b> · {today().strftime('%a %d %b')}",
+            f"{len(top)} top picks · {len(rest)} others · {len(due)} of your deadlines this week"
+            if rows or due else "Nothing new worth your time today. Your search is still running daily."]
+    for r in due[:3]:
+        missing = missing_docs(r["category"], conn)
+        head.append(f"⏰ {esc(r['title'])}: {deadline_label(r)}"
+                    + (f", still need {esc(missing[0])}" if missing else ""))
+    telegram.send("\n".join(head))
+
+    # 2. One message per top pick, each with its own buttons
+    for i, r in enumerate(top):
+        send_card(conn, r, rank=i)
+
+    # 3. Everything else, compact
+    if rest:
+        more = "\n".join(one_liner(r) for r in rest[:15])
+        extra = f"\n…and {len(rest) - 15} more: /list" if len(rest) > 15 else ""
+        telegram.send(f"📋 <b>Also today</b>\n{more}{extra}\n\nTap /info and the number for the full card.")
+
+    spent, searches = spend(conn, "date('now','-1 day')")
+    telegram.send(f"<i>{scanned} new items scanned · {searches} web searches · ${spent:.2f} today</i>")
     conn.execute("UPDATE opportunities SET digested=1 WHERE status='evaluated' AND digested=0")
     conn.commit()
-
-
-def upcoming(conn, days: int):
-    rows = conn.execute(f"SELECT * FROM opportunities WHERE status IN ({','.join('?' * len(ACTIVE))}) "
-                        "AND deadline IS NOT NULL ORDER BY deadline", ACTIVE).fetchall()
-    return [r for r in rows if r["status"] != "applied" and (days_left(r) or 0) <= days]
 
 
 def send_reminders(conn):
@@ -238,9 +229,7 @@ def send_reminders(conn):
         if t is None or conn.execute("SELECT 1 FROM reminders_sent WHERE opp_id=? AND days_before=?",
                                      (r["id"], t)).fetchone():
             continue
-        telegram.send(f"⏳ <b>Reminder</b>: {deadline_label(r)}\n<b>{esc(r['title'])}</b> [{r['status']}]\n"
-                      f"➜ {esc(r['next_step'])}\n<a href=\"{esc(r['url'])}\">Open</a> · "
-                      f"/prep {r['id']} · /applied {r['id']}")
+        send_card(conn, r, f"⏳ <b>Reminder</b>: {deadline_label(r)}")
         conn.execute("INSERT INTO reminders_sent VALUES(?,?)", (r["id"], t))
     conn.commit()
 
@@ -256,41 +245,79 @@ def check_watches(conn):
             change = llm.watch_change(w["name"], w["last_text"] or "", text)
             if change and change.meaningful:
                 icon = "🟢" if change.applications_open == "yes" else "👀"
-                telegram.send(f"{icon} <b>Watchlist: {esc(w['name'])}</b> changed\n{esc(change.summary)}\n"
-                              f"Applications open: {change.applications_open}\n"
-                              f"<a href=\"{esc(w['url'])}\">Open page</a>")
+                telegram.send(f"{icon} <b>Watchlist: {esc(w['name'])}</b>\n{esc(change.summary)}\n"
+                              f"Applications open: <b>{change.applications_open}</b>",
+                              [[{"text": "🔗 Open page", "url": w["url"]}]])
                 conn.execute("UPDATE watches SET last_changed=? WHERE id=?", (now(), w["id"]))
         conn.execute("UPDATE watches SET content_hash=?, last_text=?, last_checked=? WHERE id=?",
                      (h, text, now(), w["id"]))
         conn.commit()
 
 
+def monthly_goal() -> int:
+    prof = yaml.safe_load((ROOT / "config" / "profile.yaml").read_text(encoding="utf-8"))
+    return int(prof.get("monthly_application_goal") or 4)
+
+
+def checkin_streak(conn) -> int:
+    """Consecutive weeks (counting back from this one) with at least one check-in."""
+    weeks = {r[0] for r in conn.execute("SELECT strftime('%Y-%W', created_at) FROM journal WHERE kind='checkin'")}
+    streak, d = 0, today()
+    if d.strftime("%Y-%W") not in weeks:   # this week's check-in may not be in yet
+        d -= timedelta(days=7)
+    while d.strftime("%Y-%W") in weeks:
+        streak += 1
+        d -= timedelta(days=7)
+    return streak
+
+
 def weekly_report(conn):
     def count(sql, *args):
         return conn.execute(sql, args).fetchone()[0]
     week = "date('now','-7 days')"
+    month = "date('now','start of month')"
     found = count(f"SELECT COUNT(*) FROM opportunities WHERE found_at >= {week}")
-    recommended = count(f"SELECT COUNT(*) FROM opportunities WHERE evaluated_at >= {week} AND tier IN ('high','medium') AND status != 'dropped'")
-    moved = {s: count(f"SELECT COUNT(*) FROM opportunities WHERE status=? AND status_changed_at >= {week}", s)
-             for s in ("shortlisted", "preparing", "applied", "accepted", "rejected")}
+    recommended = count(f"SELECT COUNT(*) FROM opportunities WHERE evaluated_at >= {week} "
+                        "AND tier IN ('high','medium') AND status != 'dropped'")
+    applied_month = count(f"SELECT COUNT(*) FROM opportunities WHERE status IN "
+                          f"('applied','accepted','rejected') AND status_changed_at >= {month}")
+    pipeline = {s: count("SELECT COUNT(*) FROM opportunities WHERE status=?", s)
+                for s in ("shortlisted", "preparing", "applied")}
+    outcomes = {s: count(f"SELECT COUNT(*) FROM opportunities WHERE status=? AND status_changed_at >= {week}", s)
+                for s in ("accepted", "rejected")}
     pending = conn.execute("SELECT * FROM opportunities WHERE status='applied' ORDER BY status_changed_at").fetchall()
-    expired = conn.execute(f"SELECT title FROM opportunities WHERE status='expired' AND status_changed_at >= {week} "
-                           "AND id IN (SELECT opp_id FROM reminders_sent)").fetchall()
-    logs = conn.execute(f"SELECT text FROM journal WHERE created_at >= {week} ORDER BY id").fetchall()
-    lines = [f"📊 <b>Weekly report</b>, week of {today().strftime('%d %b %Y')}",
-             f"Found {found} · recommended {recommended}\n"
-             f"Shortlisted {moved['shortlisted']} · preparing {moved['preparing']} · applied {moved['applied']}\n"
-             f"Accepted {moved['accepted']} · rejected {moved['rejected']}"]
+    missed = conn.execute(f"SELECT title FROM opportunities WHERE status='expired' AND status_changed_at >= {week} "
+                          "AND id IN (SELECT opp_id FROM reminders_sent)").fetchall()
+    logs = conn.execute(f"SELECT kind, text FROM journal WHERE created_at >= {week} ORDER BY id").fetchall()
+    week_cost, week_searches = spend(conn, week)
+    month_cost, _ = spend(conn, month)
+    streak = checkin_streak(conn)
+
+    lines = [f"📊 <b>Week {today().strftime('%W · %Y')}</b>",
+             f"<code>Applications this month  {progress_bar(applied_month, monthly_goal())}</code>\n"
+             f"Check-in streak  {'🔥 ' if streak else ''}{streak} week{'s' if streak != 1 else ''}\n"
+             f"Pipeline  ⭐ {pipeline['shortlisted']} shortlisted → ✍️ {pipeline['preparing']} preparing → "
+             f"📨 {pipeline['applied']} applied\n"
+             f"This week  🔎 {found} found · 🎯 {recommended} recommended"
+             + (f" · 🎉 {outcomes['accepted']} accepted" if outcomes["accepted"] else "")
+             + (f" · {outcomes['rejected']} rejected" if outcomes["rejected"] else "")]
     if pending:
-        lines.append("<b>Awaiting response</b>\n" + "\n".join(f"#{r['id']} {esc(r['title'])}" for r in pending))
-    if expired:
-        lines.append("<b>Missed (shortlisted but expired)</b>\n" + "\n".join(f"• {esc(r['title'])}" for r in expired))
+        lines.append("<b>Awaiting response</b>\n" + "\n".join(f"📨 #{r['id']} {esc(r['title'])}" for r in pending))
+    if missed:
+        lines.append("<b>Missed</b> (shortlisted, then expired)\n" + "\n".join(f"• {esc(r['title'])}" for r in missed))
     if logs:
-        lines.append("<b>Your log this week</b>\n" + "\n".join(f"• {esc(r['text'])}" for r in logs))
+        lines.append("<b>Your week</b>\n" + "\n".join(
+            f"{'🏆' if r['kind'] == 'win' else '•'} {esc(r['text'])}" for r in logs))
     due = upcoming(conn, 30)
     if due:
-        lines.append("<b>Next 30 days</b>\n" + "\n".join(f"#{r['id']} {esc(r['title'])} · {deadline_label(r)}" for r in due))
-    lines.append("📝 <b>Weekly check-in</b>, reply in one message:\n"
+        lines.append("<b>Next 30 days</b>\n" + "\n".join(f"⏰ #{r['id']} {esc(r['title'])} · {deadline_label(r)}"
+                                                          for r in due))
+    missing = [label for k, label in doc_config()["documents"].items() if not doc_ready(conn, k)]
+    if missing:
+        lines.append(f"📄 <b>Documents not ready</b>: {esc(' · '.join(missing[:6]))}"
+                     + (" …" if len(missing) > 6 else "") + "\nMark one done: /ready sop (see /docs)")
+    lines.append(f"<i>API cost: ${week_cost:.2f} this week ({week_searches} searches) · ${month_cost:.2f} this month</i>")
+    lines.append("📝 <b>Weekly check-in</b>. Reply in one message:\n"
                  "1. What did you ship or finish?\n2. What did you apply to?\n"
                  "3. What are you working on?\n4. Next milestone?")
     telegram.send("\n\n".join(lines))
