@@ -1,11 +1,12 @@
 # Opportunity Radar
 
-A personal opportunity radar that runs every day without a server. It reads opportunity feeds
-and Devpost, uses Claude to screen and evaluate each item against your profile, and sends you
-a Telegram digest. Use the bot to track what you apply to, and to keep a growth journal.
+A personal opportunity radar that runs every day without a server. It **searches the live web**
+the way a person would (official sites, government pages, universities, companies, aggregators)
+and also reads opportunity feeds. It then uses Claude to screen and evaluate each item against
+your profile, and sends you a Telegram digest. Use the bot to track what you apply to, and to keep a growth journal.
 
 ```
-feeds + Devpost ─► dedupe ─► AI triage (title+summary, batched)
+live web search (6 themes) + feeds ─► dedupe ─► AI triage (title+summary, batched)
                               └─► AI evaluation (full page): eligibility, deadline, value, fit score, reasons
                                    └─► Telegram: urgent alerts · daily digest (top 3, varied) · reminders
 watched pages ─► change detected ─► AI: "did a new round open?" ─► Telegram
@@ -47,6 +48,7 @@ The digest numbers every item (`#12`). Reply in Telegram with:
 | `/prep 12` → `/applied 12` → `/result 12 accepted` | Move it through the pipeline |
 | `/skip 12` | Not interested |
 | `/good 12` / `/bad 12` | Teach the ranking your taste. Recent ratings go into every evaluation |
+| `/search fully funded MSc AI Germany` | Search the web right now and get evaluated results |
 | `/top`, `/list`, `/info 12`, `/mine`, `/deadlines` | Browse |
 | `/watch URL Name` | Watch a page for a programme's next round (e.g. the S-VCG page) |
 | `/log …`, `/win …` | Growth ledger. Any plain message is saved to your journal too |
@@ -56,7 +58,10 @@ Commands are answered within the hour (on the next hourly run), not instantly.
 ## Tuning
 
 - **Your profile**: `config/profile.yaml`. Plain English, and the AI reads all of it.
-- **Sources**: `config/sources.yaml`. Any RSS feed can be added without code changes.
+- **Search themes and sources**: `config/sources.yaml`. Edit the search themes in plain English
+  and add any RSS feed without code changes.
+- **Search cost**: about $0.01 per web search. 6 themes × 5 searches is roughly $9/month,
+  plus model tokens. Lower `max_searches_per_theme` or remove themes to spend less.
 - **Model**: set the repo variable `RADAR_MODEL`. The default is `claude-opus-5-5` (best judgement).
   `claude-haiku-5-5` costs roughly 40× less.
 - **Cost cap**: `RADAR_MAX_EVALS` (default 40) limits full evaluations per run.
