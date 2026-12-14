@@ -51,7 +51,13 @@ def handle(conn, text: str) -> Reply:
     cmd, _, arg = text.strip().partition(" ")
     cmd = cmd.split("@")[0].lower()
 
-    if cmd in ("/start", "/help"):
+    if cmd == "/start":
+        from .converse import greeting
+        return greeting(conn) + "\n\nTalk to me normally, or use the menu below. 👇"
+    if cmd == "/help":
+        from .converse import help_reply
+        return help_reply()
+    if cmd == "/help_commands":
         return HELP
     if cmd == "/search":
         return search(conn, arg.strip())
@@ -79,19 +85,8 @@ def handle(conn, text: str) -> Reply:
             status = parts[1].lower() if len(parts) > 1 else ""
             if status not in ("accepted", "rejected", "withdrawn"):
                 return "Usage: /result 12 accepted|rejected|withdrawn"
-        set_status(conn, r["id"], status)
-        extra = ""
-        if status == "shortlisted":
-            missing = missing_docs(r["category"], conn)
-            extra = (f"\n{deadline_label(r)}. I'll remind you at 30/14/7/3/1 days."
-                     + (f"\n📄 Still need: {esc(' · '.join(missing))}" if missing else "")
-                     + f"\n➜ {esc(r['next_step'])}")
-        if status == "accepted":
-            conn.execute("INSERT INTO journal(created_at,kind,text) VALUES(?,?,?)",
-                         (now(), "win", f"Accepted: {r['title']}"))
-            conn.commit()
-            extra = "\n🎉 Congratulations! Logged as a win."
-        return f"#{r['id']} {esc(r['title'])} → <b>{status}</b>{extra}"
+        from .converse import do_status
+        return do_status(conn, r, status)
     if cmd in ("/good", "/bad"):
         r = get(conn, _id(arg) or -1)
         if not r:
@@ -99,7 +94,8 @@ def handle(conn, text: str) -> Reply:
         conn.execute("UPDATE opportunities SET feedback=?, status_changed_at=? WHERE id=?",
                      (cmd[1:], now(), r["id"]))
         conn.commit()
-        return f"Noted. Future rankings will learn from #{r['id']}."
+        return ("👍 Noted. I'll rank more things like this higher." if cmd == "/good"
+                else "👎 Noted. I'll show fewer things like this.")
     if cmd == "/mine":
         rows = conn.execute(f"SELECT * FROM opportunities WHERE status IN ({','.join('?' * len(ACTIVE))}) "
                             "ORDER BY status, deadline", ACTIVE).fetchall()
@@ -190,37 +186,47 @@ BUTTON_ACTIONS = {"short": "/short", "skip": "/skip", "prep": "/prep", "applied"
 
 
 def send_reply(reply: Reply):
+    if reply is None:
+        return
     if isinstance(reply, str):
-        telegram.send(reply)
+        telegram.send(reply, menu=True)
     else:
         for text, buttons in reply:
-            telegram.send(text, buttons)
+            telegram.send(text, buttons, menu=not buttons)
+
+
+def process_update(conn, upd: dict, me: str):
+    from . import converse
+    try:
+        if "callback_query" in upd:  # a button tap
+            cq = upd["callback_query"]
+            if str(cq.get("from", {}).get("id")) != me:
+                return  # only you can control your radar
+            data = cq.get("data") or ""
+            action, _, oid = data.partition(":")
+            if action in BUTTON_ACTIONS and oid.isdigit():
+                reply = handle(conn, f"{BUTTON_ACTIONS[action]} {oid}")
+            else:
+                reply = converse.handle_callback(conn, data)
+            telegram.answer_callback(cq["id"])
+            send_reply(reply)
+            return
+        msg = upd.get("message") or {}
+        if str(msg.get("chat", {}).get("id")) != me or not msg.get("text"):
+            return  # only you can control your radar
+        text = msg["text"]
+        send_reply(handle(conn, text) if text.startswith("/") else converse.respond(conn, text))
+    except Exception as e:
+        log.exception("update failed")
+        telegram.send(f"😕 Something went wrong on my side: {esc(e)}")
 
 
 def process():
+    """One pass over waiting messages (used by the hourly GitHub Actions mode)."""
     conn = connect()
     offset = int(kv_get(conn, "tg_offset", "0"))
     me = str(telegram.chat_id())
     for upd in telegram.updates(offset):
         offset = upd["update_id"] + 1
         kv_set(conn, "tg_offset", offset)  # persist first so a crash never replays a command
-        try:
-            if "callback_query" in upd:  # a button tap
-                cq = upd["callback_query"]
-                if str(cq.get("from", {}).get("id")) != me:
-                    continue  # only you can control your radar
-                action, _, oid = (cq.get("data") or "").partition(":")
-                if action not in BUTTON_ACTIONS or not oid.isdigit():
-                    telegram.answer_callback(cq["id"])
-                    continue
-                reply = handle(conn, f"{BUTTON_ACTIONS[action]} {oid}")
-                telegram.answer_callback(cq["id"], "Done")
-                send_reply(reply)
-                continue
-            msg = upd.get("message") or {}
-            if str(msg.get("chat", {}).get("id")) != me or not msg.get("text"):
-                continue  # only you can control your radar
-            send_reply(handle(conn, msg["text"]))
-        except Exception as e:
-            log.exception("update failed")
-            telegram.send(f"Something went wrong: {esc(e)}")
+        process_update(conn, upd, me)
