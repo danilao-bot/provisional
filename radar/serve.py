@@ -52,8 +52,9 @@ def _weekly():
         conn.close()
 
 
-def _followups():
-    conn = connect()
+def _daily():
+    pipeline.daily()
+    conn = connect()  # follow-ups run after discovery, in the same job, so they're never skipped
     try:
         due_followups(conn)
     finally:
@@ -65,8 +66,7 @@ def check_schedule(conn):
     day = t.date().isoformat()
     if t.hour >= DAILY_AT and kv_get(conn, "sched:daily") != day:
         kv_set(conn, "sched:daily", day)
-        _run_job("daily discovery", pipeline.daily)
-        _run_job("follow-ups", _followups)
+        _run_job("daily discovery", _daily)
     week = t.strftime("%G-W%V")
     if t.weekday() == WEEKLY_AT[0] and t.hour >= WEEKLY_AT[1] and kv_get(conn, "sched:weekly") != week:
         kv_set(conn, "sched:weekly", week)
