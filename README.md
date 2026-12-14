@@ -40,7 +40,9 @@ Sunday ─► weekly report + check-in prompt
 
 ## Daily use
 
-The digest numbers every item (`#12`). Reply in Telegram with:
+Every card has buttons: **⭐ Shortlist · ✖ Skip · 🔗 Open · 👍 · 👎 · 📅 Add to calendar**.
+Each card also shows which of your documents that kind of application needs and which you
+haven't finished. You can also type commands (items are numbered, e.g. `#12`):
 
 | Command | What it does |
 | --- | --- |
@@ -51,9 +53,13 @@ The digest numbers every item (`#12`). Reply in Telegram with:
 | `/search fully funded MSc AI Germany` | Search the web right now and get evaluated results |
 | `/top`, `/list`, `/info 12`, `/mine`, `/deadlines` | Browse |
 | `/watch URL Name` | Watch a page for a programme's next round (e.g. the S-VCG page) |
+| `/docs`, `/ready sop`, `/notready sop` | Track your CV, SOP, references, transcript… (edit the list in `config/documents.yaml`) |
+| `/cost` | Estimated API spending today, this week, this month |
 | `/log …`, `/win …` | Growth ledger. Any plain message is saved to your journal too |
 
-Commands are answered within the hour (on the next hourly run), not instantly.
+Commands and button taps are answered within the hour (on the next hourly run), not instantly.
+The Sunday report shows a progress bar toward your monthly application goal
+(`monthly_application_goal` in `config/profile.yaml`), your check-in streak and what you spent.
 
 ## Tuning
 
