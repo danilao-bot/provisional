@@ -70,6 +70,20 @@ CREATE TABLE IF NOT EXISTS reminders_sent (
 );
 
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+
+CREATE TABLE IF NOT EXISTS api_usage (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    purpose TEXT NOT NULL,        -- triage | evaluate | search | watch
+    model TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    searches INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_usage_at ON api_usage(at);
 """
 
 
@@ -168,3 +182,45 @@ def expire_past_deadlines(conn):
         "WHERE status IN ('evaluated','shortlisted','preparing') AND deadline IS NOT NULL AND deadline < ?",
         (now(), today().isoformat()))
     conn.commit()
+
+
+# USD per million tokens (input, output). Cache reads bill ~0.1x input, cache writes ~1.25x.
+PRICES = {
+    "claude-opus-5-5": (4.0, 20.0),
+    "claude-opus-5": (5.0, 25.0),
+    "claude-opus-4-8": (5.0, 25.0),
+    "claude-sonnet-5-5": (2.0, 10.0),
+    "claude-sonnet-5": (2.0, 10.0),
+    "claude-haiku-5-5": (0.10, 0.50),
+}
+SEARCH_PRICE = 0.01  # USD per web search
+
+
+def record_usage(purpose: str, model: str, usage) -> float:
+    """Log one API response's usage and return its estimated cost in USD."""
+    def n(name):
+        return getattr(usage, name, None) or 0
+    stu = getattr(usage, "server_tool_use", None)
+    searches = (getattr(stu, "web_search_requests", 0) or 0) if stu else 0
+    inp, out = PRICES.get(model, PRICES["claude-opus-5-5"])
+    cost = (n("input_tokens") * inp + n("output_tokens") * out
+            + n("cache_read_input_tokens") * inp * 0.1 + n("cache_creation_input_tokens") * inp * 1.25) / 1e6
+    cost += searches * SEARCH_PRICE
+    conn = connect()
+    try:
+        conn.execute(
+            "INSERT INTO api_usage(at,purpose,model,input_tokens,output_tokens,cache_read_tokens,"
+            "cache_write_tokens,searches,cost_usd) VALUES(?,?,?,?,?,?,?,?,?)",
+            (now(), purpose, model, n("input_tokens"), n("output_tokens"), n("cache_read_input_tokens"),
+             n("cache_creation_input_tokens"), searches, cost))
+        conn.commit()
+    finally:
+        conn.close()
+    return cost
+
+
+def spend(conn, since_sql: str) -> tuple[float, int]:
+    """(USD, searches) since an SQLite date expression, e.g. "date('now','-7 days')"."""
+    row = conn.execute(f"SELECT COALESCE(SUM(cost_usd),0), COALESCE(SUM(searches),0) FROM api_usage "
+                       f"WHERE at >= {since_sql}").fetchone()
+    return row[0], row[1]

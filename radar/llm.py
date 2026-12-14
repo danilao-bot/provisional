@@ -7,7 +7,7 @@ import anthropic
 import yaml
 from pydantic import BaseModel
 
-from .db import ROOT, today
+from .db import ROOT, record_usage, today
 
 log = logging.getLogger("radar")
 
@@ -37,7 +37,7 @@ def _create(**kwargs):
     return client().messages.create(**kwargs)
 
 
-def _parse(system: str, user: str, schema: type[BaseModel], max_tokens: int = 16000):
+def _parse(system: str, user: str, schema: type[BaseModel], max_tokens: int = 16000, purpose: str = "other"):
     kwargs = dict(
         model=MODEL,
         max_tokens=max_tokens,
@@ -51,6 +51,7 @@ def _parse(system: str, user: str, schema: type[BaseModel], max_tokens: int = 16
             betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
     else:
         resp = client().messages.parse(**kwargs)
+    record_usage(purpose, resp.model, resp.usage)
     if resp.stop_reason == "refusal":
         log.warning("model declined a request; skipping it")
         return None
@@ -96,7 +97,7 @@ def triage(items: list[dict]) -> dict[int, TriageItem]:
         listing = "\n\n".join(
             f"[id {it['id']}] ({it['source']}) {it['title']}\n{it['summary'] or '(no summary)'}" for it in batch)
         result = _parse(system, f"Screen these {len(batch)} items. Return one entry per id.\n\n{listing}",
-                        TriageResult)
+                        TriageResult, purpose="triage")
         if result:
             out.update({t.id: t for t in result.items})
     return out
@@ -162,7 +163,7 @@ def evaluate(title: str, url: str, source: str, text: str, feedback_examples: li
     system = EVAL_SYSTEM.format(profile=profile_text(), today=today().isoformat(),
                                 feedback=_feedback_block(feedback_examples))
     user = f"Source: {source}\nURL: {url}\nListed title: {title}\n\nAnnouncement text:\n{text}"
-    return _parse(system, user, Evaluation)
+    return _parse(system, user, Evaluation, purpose="evaluate")
 
 
 # ---------------------------------------------------------------- live web search
@@ -227,6 +228,7 @@ def web_search(brief: str, max_searches: int = 5) -> list[dict]:
         if container:
             kwargs["container"] = container
         resp = _create(**kwargs)
+        record_usage("search", resp.model, resp.usage)
         if getattr(resp, "container", None):
             container = resp.container.id
         if resp.stop_reason != "pause_turn":
@@ -258,4 +260,4 @@ def watch_change(name: str, old: str, new: str) -> WatchChange | None:
               "next application round. Decide if the change matters to an applicant (new cohort, "
               "applications opened/closed, new deadline, new eligibility).")
     user = f"Programme: {name}\n\n=== BEFORE ===\n{old}\n\n=== NOW ===\n{new}"
-    return _parse(system, user, WatchChange, max_tokens=4000)
+    return _parse(system, user, WatchChange, max_tokens=4000, purpose="watch")
