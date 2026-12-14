@@ -1,5 +1,6 @@
 """python -m radar <command>
 
+  serve     always-on: instant replies + built-in daily/weekly schedule (for a server)
   daily     collect, triage, evaluate, alert, digest, reminders, watchlist
   bot       process Telegram commands you've sent since the last run
   weekly    weekly report + check-in prompt
@@ -30,7 +31,10 @@ def main():
     from . import bot, pipeline, telegram
     from .db import connect
 
-    if cmd == "daily":
+    if cmd == "serve":
+        from . import serve
+        serve.run()
+    elif cmd == "daily":
         bot.process()
         pipeline.daily()
     elif cmd == "bot":

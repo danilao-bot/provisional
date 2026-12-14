@@ -71,6 +71,13 @@ CREATE TABLE IF NOT EXISTS reminders_sent (
 
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 
+CREATE TABLE IF NOT EXISTS followups (
+    id INTEGER PRIMARY KEY,
+    opp_id INTEGER NOT NULL REFERENCES opportunities(id),
+    due TEXT NOT NULL,           -- ISO date
+    sent INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS api_usage (
     id INTEGER PRIMARY KEY,
     at TEXT NOT NULL,
@@ -97,8 +104,9 @@ def today() -> date:
 
 def connect() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30)  # the bot and the daily job may write at once
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
     return conn
 

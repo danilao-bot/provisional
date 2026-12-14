@@ -7,7 +7,7 @@ from datetime import date, timedelta
 import yaml
 
 from . import llm, sources, telegram
-from .db import (ACTIVE, ROOT, add_candidate, connect, days_left, expire_past_deadlines, kv_set, now, spend,
+from .db import (ACTIVE, ROOT, add_candidate, connect, days_left, expire_past_deadlines, kv_get, kv_set, now, spend,
                  today)
 from .present import (card, card_buttons, deadline_label, doc_config, doc_ready, missing_docs, one_liner,
                       progress_bar)
@@ -328,6 +328,13 @@ def weekly_report(conn):
 
 def daily():
     conn = connect()
+    if not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
+        if kv_get(conn, "warned_no_key") != today().isoformat():
+            telegram.send("⚠️ Daily discovery is paused: no Claude API key yet. Add ANTHROPIC_API_KEY to the "
+                          ".env file on the server and I'll start searching the next morning.")
+            kv_set(conn, "warned_no_key", today().isoformat())
+        send_reminders(conn)
+        return
     seed_watches(conn)
     expire_past_deadlines(conn)
     scanned = collect(conn) + search_web(conn)
