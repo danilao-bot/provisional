@@ -29,6 +29,9 @@ goals_2027:
 
 geography: "Open to Nigeria, Africa, Europe, North America, Asia and global remote"
 
+# How many applications you aim to submit each month (shown as a progress bar weekly)
+monthly_application_goal: 4
+
 # What matters most when ranking (in your own words)
 priorities: |
   1. Things that build toward a fully funded MSc: research experience, publications, strong internships.

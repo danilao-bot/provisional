@@ -1,0 +1,32 @@
+# Your application documents. Mark them ready from Telegram:  /ready sop   ·   /notready sop
+# List them with /docs. Every opportunity card shows which of these you're still missing.
+
+documents:
+  cv: Academic CV
+  tech_cv: Technical CV / resume
+  sop: Statement of purpose
+  personal_statement: Personal statement
+  research_statement: Research statement / proposal
+  transcript: Transcript
+  references: 2 reference letters (referees confirmed)
+  portfolio: Portfolio + GitHub + LinkedIn up to date
+  pitch_deck: Startup pitch deck
+  business_plan: Business plan / one-pager
+  english_test: English proficiency (IELTS/TOEFL or MOI letter)
+  passport: International passport
+
+# Which documents each kind of opportunity usually needs.
+requirements:
+  scholarship: [cv, sop, transcript, references, english_test, passport]
+  research: [cv, research_statement, transcript, references]
+  internship: [tech_cv, portfolio]
+  fellowship: [cv, personal_statement, references]
+  funding: [pitch_deck, business_plan]
+  hackathon: [portfolio]
+  conference: [cv, passport]
+  open_source: [tech_cv, portfolio]
+  credits: [pitch_deck]
+  publication: [research_statement]
+  learning: []
+  visibility: [portfolio]
+  other: [cv]
