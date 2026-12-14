@@ -28,15 +28,39 @@ Sunday ─► weekly report + check-in prompt
    .venv\Scripts\python -m radar dry-run    # see what it finds, sends nothing
    .venv\Scripts\python -m radar daily      # full run, sends your first digest
    ```
-4. **Run it every day automatically.** Push this folder to a **private** GitHub repo. In the repo,
-   go to Settings → Secrets and variables → Actions and add the secrets `ANTHROPIC_API_KEY`,
-   `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`. The workflow then runs:
-   - daily discovery at 06:00 Lagos time
-   - Telegram commands every hour
-   - the weekly report on Sunday at 18:00
-   - "Run workflow" in the Actions tab runs discovery on demand
+4. **Run it on a server (always on, instant replies).** It runs on the EC2 instance as the
+   `radar` systemd service (`python -m radar serve`). That service answers Telegram instantly,
+   runs discovery at 06:00 Lagos time and sends the weekly report on Sunday at 18:00.
+   - First install on the server: copy `.env` to `~/provisional/.env`, then run `bash deploy/setup.sh`.
+   - Updates: every push to `main` runs `.github/workflows/deploy.yml`, which tests the code, then
+     SSHes in and runs `deploy/setup.sh`. That needs the repo secrets `VM_HOST`, `VM_USER`, `VM_SSH_KEY`
+     and `VM_KNOWN_HOSTS`.
+   - Logs: `sudo journalctl -u radar -f` on the server.
+   - Backup without a server: run the "radar (backup runner)" workflow manually from the Actions
+     tab (it needs the `ANTHROPIC_API_KEY`, `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` secrets).
+     Don't run it while the server is up: Telegram allows one bot connection at a time.
 
-   The database (`data/radar.db`) is committed back to the repo after each run. Keep the repo private.
+## Talking to it
+
+No commands needed. Talk normally, or use the menu under the message box
+(🎯 Today · ⏰ Deadlines · 📋 My applications · 🔎 Search · 📄 Docs · 📊 Progress):
+
+```
+"good morning"                      → greeting, what's closing soon, how many open
+"what's due this week?"             → deadlines with the documents you're still missing
+"show me scholarships"              → browse by type (internships, grants, hackathons, research…)
+"find fully funded MSc in Germany"  → live web search, results come back in a minute or two
+"shortlist the first one"           → remembers what it just showed you
+"working on the DAAD one"           → fuzzy matching: names, acronyms, #numbers, "it"
+"I applied to DAAD"                 → counts toward your monthly goal, offers a 3-week follow-up
+"I got accepted into MLH" / "I was rejected from X" → logs wins, asks what you'd do differently
+"my SOP is done" / "is my CV ready?" → document tracker
+"I shipped the Alcademia beta"      → saved to your growth ledger
+"how am I doing?" · "how much have I spent?" · "help"
+```
+
+It's all rules (regex intents, fuzzy name matching and short-term memory) in `radar/converse.py`.
+No AI is used for chatting; only web search and evaluation use Claude.
 
 ## Daily use
 
@@ -57,7 +81,6 @@ haven't finished. You can also type commands (items are numbered, e.g. `#12`):
 | `/cost` | Estimated API spending today, this week, this month |
 | `/log …`, `/win …` | Growth ledger. Any plain message is saved to your journal too |
 
-Commands and button taps are answered within the hour (on the next hourly run), not instantly.
 The Sunday report shows a progress bar toward your monthly application goal
 (`monthly_application_goal` in `config/profile.yaml`), your check-in streak and what you spent.
 
